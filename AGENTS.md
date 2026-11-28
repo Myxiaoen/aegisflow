@@ -21,7 +21,7 @@ AegisFlow 面向企业私有化交付，解决通用聊天框在核心业务中�
 
 ## 4. 当前实现状态（进度台账）
 
-> 最后更新：2026-11-27（引擎加固 + MCP 工具集层落地 + 前端 GenUI）。本节是「现在做到哪」的唯一权威快照，阶段结束必须同步，不允许停留在旧版本。
+> 最后更新：2026-11-28（Go 网关 MVP 落地，RBAC 安全债解除）。本节是「现在做到哪」的唯一权威快照，阶段结束必须同步，不允许停留在旧版本。
 
 ### 4.1 分层完成度
 
@@ -30,7 +30,7 @@ AegisFlow 面向企业私有化交付，解决通用聊天框在核心业务中�
 | 编排引擎 | `packages/agent-engine` | ✅ 可运行闭环（能力见 4.2），工具层已切换为消费 `@aegisflow/mcp-servers` |
 | 前端 GenUI | `apps/web-genui` | 🟢 已落地并验证：`next build` 与 `tsc --noEmit` 在 `/tmp` 镜像通过（首屏 4.17 kB / First Load JS 91.5 kB）；生产服务 `GET /` 返回 200 且 SSR HTML 命中关键元素；零依赖单测 20 例通过。仅剩真实浏览器点击交互未执行。规格见 `.workbuddy/task-web-genui-mvp.md` |
 | 工具集 | `packages/mcp-servers` | 🟢 已落地并验证：基于 `@modelcontextprotocol/sdk` v1.32.2 的 stdio MCP Server，两个防呆工具（`read_server_log` / `restart_service`），12 例单测通过；InMemoryTransport 协议测试 + 真实子进程 stdio 握手（`tools/list` / `tools/call`）均通过；引擎通过 workspace 依赖消费同一份工具定义。规格见 `.workbuddy/task-mcp-servers.md` |
-| Go 网关 | `services/go-gateway` | ⬜ 空目录 |
+| Go 网关 | `services/go-gateway` | 🟢 已落地并验证：Go 标准库 `net/http`（零外部依赖）+ HMAC token 鉴权 + 服务端 RBAC 注入（覆盖客户端伪造身份）+ 按用户内存限流 + SSE 逐块 flush 转发；24 例 Go 测试全绿，`go vet` 干净；真实链路 curl 验证 200/401/429/502 与逐块到达。规格见 `.workbuddy/task-go-gateway.md` |
 | 部署 | `deploy` | ⬜ 空目录 |
 
 ### 4.2 引擎已具备的能力
@@ -54,6 +54,15 @@ AegisFlow 面向企业私有化交付，解决通用聊天框在核心业务中�
 5. OpenAI function calling 适配：`toOpenAITools()` 用 `zod-to-json-schema` 把 zod schema 转成 JSON Schema（`target: 'openAi'`），高危集合从定义派生，避免两处手工维护漂移。
 6. 双通道验证：进程内 `InMemoryTransport` 协议测试（listTools/callTool）+ 真实子进程 stdio 握手冒烟，均通过。
 
+### 4.2.2 Go 网关已具备的能力（services/go-gateway）
+
+1. HMAC 轻量 token 鉴权：`v1.<payload>.<sig>`，stdlib `crypto/hmac` + `encoding/base64` 实现，不引 JWT 第三方库；验签 + `exp` 校验后才认身份，401 不透传引擎。
+2. 服务端 RBAC 注入：从验签后的 token 取 `userId` / `userRole`，**覆盖**客户端请求体里的同名字段（客户端 body/header 伪造均无效）；`activePage` / `selectedResourceId` 作为 UI 现场保留。前端 `streamResume` 不传 uiContext 时网关自行构造。
+3. 按用户维度固定窗口限流：内存 map + `sync.Mutex`，`AEGIS_RATE_LIMIT_PER_MIN` 可配（≤0 关闭），超限 429 + `Retry-After`，定时清理过期窗口。
+4. SSE 透明转发：`/api/chat` 与 `/api/resume` 反向代理到引擎，逐块 4096B 读并立即 flush（实测事件间隔 0.300s 未被缓冲），`X-Accel-Buffering: no` 透传；客户端断开经 `r.Context()` 取消上游。
+5. 错误分层：上游非 2xx 透传状态码与 JSON 错误体；引擎不可达返回 502（文案不暴露上游地址，细节写服务端日志）；无 token / 篡改 / 过期均 401。
+6. dev 模式：`AEGIS_GATEWAY_SECRET` 未配置时固定开发身份并向 stderr 明确告警；生产必须设置密钥。
+
 ### 4.3 协议要点（前端按此消费）
 
 - `tool_call`：`{ status: 'executing' | 'approved_executing', calls: [{ id, name, args }] }`
@@ -76,19 +85,23 @@ pnpm --filter @aegisflow/agent-engine test        # 26 例：单元 16 + 引擎�
 pnpm --filter @aegisflow/web-genui test           # 20 例：SSE 解析 8 + 状态归约 7 + client 5
 pnpm --filter @aegisflow/web-genui typecheck
 pnpm --filter @aegisflow/web-genui build
+
+# Go 网关（本机 Go 1.24.8）
+cd services/go-gateway && go test ./... && go vet ./...   # 24 例：鉴权 10 + 代理 8 + 限流 6
 ```
 
-- 当前结果（2026-11-27 本机 macOS）：
+- 当前结果（2026-11-28 本机 macOS）：
   - MCP 工具集：12 通过 / 0 失败；真实子进程 stdio 握手 + `tools/list` + `tools/call` 冒烟通过。
   - 引擎：26 通过 / 0 失败（本机 loopback 正常，HTTP 冒烟真实执行；受限沙箱下会自动 skip 并改用跨进程 `curl`）。
   - 前端：零依赖单测 20 通过；`next build` 与 `tsc --noEmit` 在 `/tmp` 镜像通过，SSR `GET /` 返回 200。
+  - Go 网关：24 通过 / 0 失败，`go vet` 无告警；真实链路 curl 验证：身份覆盖（伪造 attacker/admin → 引擎收到 real-user-007/viewer）、401（无 token / 篡改）、429 + `Retry-After: 60`、502、SSE 逐块到达（间隔 0.300s）。
 - 改动协议、压缩窗口、审批语义或前端事件类型后，必须重跑对应命令并更新本节。
 
 ### 4.5 已知限制与技术债
 
-- `uiContext` 仍由客户端请求体直接提供并注入 system prompt；Go 网关的 RBAC 未落地前，引擎不得直接暴露到不可信网络。
+- **RBAC 安全债已解除（2026-11-28）**：`uiContext` 的身份字段由网关从验签 token 注入并覆盖客户端值；但网关目前是 HMAC 共享密钥方案，**未接真实 SSO/OIDC**，也未配 TLS——生产接入前仍需这两项。
 - 工具执行入口已独立为 MCP Server，但返回的数据仍是 mock（日志/重启），未接真实日志系统/配置中心；接真实系统时只需替换 `src/tools.ts` 各工具的 `execute` 内部，协议与防呆层不用动。
-- MCP Server 已提供 stdio 挂载能力，但尚未配到 Claude Code / Cursor 的实际客户端配置中，也未接 Go 网关的 RBAC。
+- MCP Server 已提供 stdio 挂载能力，但尚未配到 Claude Code / Cursor 的实际客户端配置中；网关目前只代理引擎 HTTP，不代理 MCP stdio。
 - 前端 `typecheck`、`next build` 与浏览器手测尚未执行：受限环境缺少 react/next 原生依赖，安装会污染宿主 `node_modules`（禁令见 `.workbuddy/task-web-genui-mvp.md` 第 3 节）。
 - `README.md` 与 `.env.example` 已补（引擎默认端口 3001；启动需 `OPENAI_API_KEY`，可选 `OPENAI_BASE_URL` / `MODEL_NAME` / `MAX_AGENT_STEPS` / `MODEL_TIMEOUT_MS` / `AEGIS_CHECKPOINT_DIR` / `PORT`）；git 已建本地基线 commit，`.workbuddy/` 文档入库，每阶段一 commit（见第 5 节）；`packages/*/dist` 为构建产物（已被 `.gitignore` 覆盖）。
 - 无 GUI 的 Linux 沙箱里 `tsx` 的 esbuild 二进制平台不匹配，验证需走 `tsc` + `node`；本机 macOS 正常。

@@ -8,3 +8,6 @@ dist-test/
 .env
 .env.*
 !.env.example
+
+# Go 构建产物（services/go-gateway 等）
+/services/go-gateway/go-gateway
