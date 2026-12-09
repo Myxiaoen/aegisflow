@@ -73,10 +73,30 @@ func main() {
 	mux.HandleFunc("/api/chat", proxy.handle)
 	mux.HandleFunc("/api/resume", proxy.handle)
 
+	// 浏览器直连网关时必须处理 CORS 预检；引擎侧已有 cors()，网关此前缺失导致 Failed to fetch。
+	// 生产环境若改用同源部署或 nginx 反代，可关闭此中间件。
+	handler := withCORS(mux)
+
 	addr := ":" + cfg.port
 	log.Printf("AegisFlow 网关已启动 %s → %s（限流 %d 次/分钟/用户）", addr, cfg.engineURL, cfg.rateLimit)
-	if err := http.ListenAndServe(addr, mux); err != nil {
+	if err := http.ListenAndServe(addr, handler); err != nil {
 		log.Fatalf("网关启动失败：%v", err)
 	}
 	fmt.Fprintln(os.Stderr, "网关已退出")
+}
+
+// withCORS 给浏览器跨域请求补齐响应头，并拦截 OPTIONS 预检。
+// 与引擎的 cors() 默认策略对齐（Allow-Origin: *）。
+func withCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		w.Header().Set("Access-Control-Max-Age", "86400")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
