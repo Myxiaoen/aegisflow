@@ -158,9 +158,13 @@ http
     req.on('end', async () => {
       try {
         const payload = JSON.parse(raw);
+        if (payload.stream == null) delete payload.stream;
         const model = payload.model || MODEL;
         let result;
-        if (Array.isArray(payload.tools) && payload.tools.length > 0) {
+        // 仅 gpt-6.1-sol 需要 responses 协议转换（其 chat/completions 不支持 tools）；
+        // 其余模型（如 deepseek-v4.1-flash-internal）原生支持 chat/completions tools，直传即可。
+        const needsResponsesBridge = model === 'gpt-6.1-sol';
+        if (needsResponsesBridge && Array.isArray(payload.tools) && payload.tools.length > 0) {
           const body = {
             model,
             input: toResponsesInput(payload.messages ?? []),
